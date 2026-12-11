@@ -67,10 +67,10 @@ The R2 bucket remains private. Only objects under `assets/` can be served throug
 
 Open `/party`, pick a diver name, and host a room or join one with its four-letter code (or an invite link `/party?room=CODE`). 2–8 players.
 
-- Each round everyone shares one category from the party bank in `src/party-bank.mjs` (12 independently assembled categories, 46–73 tiered answers each).
-- Whoever holds the puffer names any answer that fits to pass it to the next diver. Typos are corrected automatically; repeats within a round are refused.
+- Everyone shares one category from the party bank in `src/party-bank.mjs`: 24 independently assembled categories, 30–73 tiered answers each, mixing plain lists with Krillion-style twists (five-letter animals, capitals that aren’t the largest city, half of a famous duo, words with a double Z). A category lasts across rounds until its timer ends (host choice 60/90/150 s, default 90 s), so used answers carry over.
+- Whoever holds the puffer names any answer that fits to pass it to the next diver. Close answers count: one typo for short words, up to three for long ones (first letter must match), plus plurals, leading articles, a distinctive word of a longer answer and long prefixes; ambiguous guesses are refused. Repeats within a category are refused.
 - The fuse is hidden and server-side. Round one lasts 12–32 seconds, and each later round is shorter (never under 6 seconds). It is shared across the round: a pass gives the next holder at least the minimum turn (default 8 seconds) but does not refill the fuse.
-- When it pops, the holder loses a heart and the next round starts with them. With no hearts left, they are out. The last diver with hearts wins.
+- When it pops, the holder loses a heart and the next diver in turn order starts the next round. Unsaid answers are never revealed. With no hearts left, they are out. The last diver with hearts wins.
 - Accepted answers fill a rarity meter using the daily tier scores (10–100). Every 600 points (host can choose 150/300/600) is an extra heart, up to five. The host also chooses starting hearts (1–5, default 2) and minimum turn (5/8/10 s).
 - Rooms live in the D1 `parties` table (`migrations/0003_party.sql`) with optimistic version checks. Browsers poll `/api/party/state`; any request settles an expired fuse at its exact deadline. Rooms idle for 12 hours are removed. Player identity reuses the `ok_player` cookie; other players only see a random public id.
 - The puffer, sea and pop are original procedural pixel art (`public/puffer.mjs`), and sounds are synthesized with the existing Web Audio engine. No Elo or global leaderboard is implemented.

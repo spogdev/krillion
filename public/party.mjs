@@ -18,7 +18,7 @@ const CUES = {
 const sound = new Sound();
 const settings = read('ok:settings', {});
 const play = (name, tier) => { if (tier) sound.event(tier); for (const cue of CUES[name] || []) sound.play(cue); };
-const app = { view: null, offset: 0, code: null, timer: null, inflight: false, seen: { events: -1, log: 0, round: 0, popAt: null, holder: null, phase: null }, particles: [], pufferPos: null, lastTick: 0, error: null };
+const app = { view: null, offset: 0, code: null, timer: null, inflight: false, seen: { events: -1, lastN: 0, round: 0, popAt: null, holder: null, phase: null, category: null }, particles: [], pufferPos: null, lastTick: 0, error: null };
 const now = () => Date.now() + app.offset;
 const me = () => app.view?.players.find(p => p.id === app.view.you);
 const nameOf = id => app.view?.players.find(p => p.id === id)?.name || 'Someone';
@@ -53,15 +53,16 @@ function apply(view) {
   const before = app.view, seen = app.seen;
   app.view = view;
   app.offset = view.serverNow - Date.now();
-  if (view.round !== seen.round) { seen.round = view.round; seen.log = 0; app.particles = []; }
-  if (view.log.length > seen.log) {
-    const fresh = view.log.slice(seen.log);
-    for (const entry of fresh) {
-      play('pass', entry.tier);
-      if (entry.bonus) setTimeout(() => play('heart'), 260);
-    }
-    seen.log = view.log.length;
+  if (view.phase === 'lobby') seen.lastN = 0;
+  if (view.round !== seen.round) { seen.round = view.round; app.particles = []; }
+  const fresh = view.log.filter(e => e.n > seen.lastN);
+  if (seen.phase !== null) for (const entry of fresh) {
+    play('pass', entry.tier);
+    if (entry.bonus) setTimeout(() => play('heart'), 260);
   }
+  if (view.log.length) seen.lastN = Math.max(seen.lastN, view.log.at(-1).n);
+  if (view.category && view.category !== seen.category && seen.category && view.phase === 'playing') flashCategory();
+  if (view.category) seen.category = view.category;
   if (view.lastPop && view.lastPop.at !== seen.popAt) {
     if (seen.popAt !== null || Date.now() + app.offset - view.lastPop.at < 4000) popEffect();
     seen.popAt = view.lastPop.at;
@@ -106,7 +107,7 @@ function renderTable(v) {
   const resting = v.phase !== 'playing';
   $('pp-round').textContent = `ROUND ${v.round}${v.you ? '' : ' · SPECTATING'}`;
   $('pp-category').textContent = v.category || '';
-  $('pp-used').textContent = `${v.log.length} said · no repeats`;
+  $('pp-used').textContent = `${v.said} said · no repeats`;
   const seats = seatLayout(v.players.length), meterMax = v.settings.heartPoints;
   $('pp-seats').innerHTML = v.players.map((p, i) => {
     const hearts = Array.from({ length: Math.max(p.hearts, 1) }, (_, k) => `<i class="${k < p.hearts ? 'full' : ''}">♥</i>`).join('');
@@ -124,7 +125,7 @@ function renderTable(v) {
   if (!status.dataset.sticky || !holding) {
     status.dataset.sticky = '';
     status.className = 'pp-status';
-    status.textContent = v.phase === 'playing' ? (holding ? 'YOU HAVE THE PUFFER — answer to pass it!' : `${nameOf(v.holder)} has the puffer…`) : v.phase === 'intermission' ? 'Next category coming up…' : '';
+    status.textContent = v.phase === 'playing' ? (holding ? 'YOU HAVE THE PUFFER — answer to pass it!' : `${nameOf(v.holder)} has the puffer…`) : v.phase === 'intermission' ? (v.nextRoundAt >= v.newCategoryAt ? 'New category coming up…' : 'Same category — get ready…') : '';
   }
   $('pp-log').innerHTML = [...v.log].reverse().map(e => `<li style="--chip:${TIERS[e.tier]?.color || '#8fa3c4'}"><span>${esc(nameOf(e.player))}</span><b>${esc(e.answer)}</b><em>${esc(TIERS[e.tier]?.name || '')} +${e.score}${e.bonus ? ' ♥' : ''}</em></li>`).join('');
   renderBanner(v);
@@ -134,14 +135,14 @@ function renderBanner(v) {
   const banner = $('pp-banner');
   if ((v.phase !== 'intermission' && v.phase !== 'over') || !v.lastPop) { banner.hidden = true; banner.dataset.pop = ''; return; }
   const left = v.phase === 'intermission' ? Math.max(0, Math.ceil((v.nextRoundAt - now()) / 1000)) : null;
-  const key = `${v.lastPop.at}|${v.phase}|${v.missed.length}`;
+  const key = `${v.lastPop.at}|${v.phase}`;
   if (banner.dataset.pop !== key) {
     const who = nameOf(v.lastPop.player), mine = v.lastPop.player === v.you;
     banner.dataset.pop = key;
-    banner.innerHTML = `<p class="pp-pop">POP!</p><p>${mine ? 'It popped on <b>you</b>' : `It popped on <b>${esc(who)}</b>`}${v.lastPop.eliminated ? ' — out of hearts!' : ' — minus one heart.'}</p>${v.missed.length ? `<p class="pp-missed">nobody said: ${v.missed.map(m => `<span style="color:${TIERS[m.tier].color}">${esc(m.answer)}</span>`).join(' · ')}</p>` : ''}<p class="pp-next"></p>`;
+    banner.innerHTML = `<p class="pp-pop">POP!</p><p>${mine ? 'It popped on <b>you</b>' : `It popped on <b>${esc(who)}</b>`}${v.lastPop.eliminated ? ' — out of hearts!' : ' — minus one heart.'}</p><p class="pp-next"></p>`;
   }
   banner.hidden = false;
-  banner.querySelector('.pp-next').textContent = left !== null ? `next round in ${left}…` : '';
+  banner.querySelector('.pp-next').textContent = left !== null ? `${nameOf(v.holder)} starts ${v.nextRoundAt >= v.newCategoryAt ? 'a new category' : 'the next round'} in ${left}…` : '';
 }
 
 function renderOver(v) {
@@ -152,6 +153,11 @@ function renderOver(v) {
   const host = v.host === v.you;
   $('pp-again').hidden = !host;
   $('pp-over-note').textContent = host ? 'Same room, same code. New categories.' : v.you ? `Waiting for ${nameOf(v.host)} to start another round…` : '';
+}
+
+function flashCategory() {
+  const card = document.querySelector('.pp-category');
+  card.classList.remove('pp-new'); void card.offsetWidth; card.classList.add('pp-new');
 }
 
 function popEffect() {
@@ -246,7 +252,7 @@ async function poll() {
 function leaveLocal(message = '') {
   clearTimeout(app.timer);
   setRoom(null);
-  app.view = null; app.seen = { events: -1, log: 0, round: 0, popAt: null, holder: null, phase: null };
+  app.view = null; app.seen = { events: -1, lastN: 0, round: 0, popAt: null, holder: null, phase: null, category: null };
   screen('entry'); showError(message);
 }
 

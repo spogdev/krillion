@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import worker from '../src/worker.mjs';
 import { PARTY_BANK } from '../src/party-bank.mjs';
-import { PARTY, createParty, joinParty, startParty, advance, submitAnswer, leaveParty, resetParty, partyView, fuseRange, cleanSettings } from '../src/party.mjs';
+import { PARTY, createParty, joinParty, startParty, advance, submitAnswer, leaveParty, resetParty, partyView, fuseRange, cleanSettings, partyMatch } from '../src/party.mjs';
 import { normalize, TIERS } from '../public/rules.mjs';
 
 function database() {
@@ -39,9 +39,9 @@ function table(names = ['Ana', 'Bo', 'Cy'], settings = {}) {
 }
 
 test('party bank: every category is large, tiered and free of colliding answers', () => {
-  assert.ok(PARTY_BANK.length >= 10);
+  assert.ok(PARTY_BANK.length >= 24);
   for (const c of PARTY_BANK) {
-    assert.ok(c.answers.length >= 40, c.id);
+    assert.ok(c.answers.length >= 30, c.id);
     assert.ok(c.answers.every(a => TIERS[a.tier]), c.id);
     const owners = new Map();
     for (const a of c.answers) for (const word of [a.answer, ...a.aliases]) {
@@ -85,9 +85,10 @@ test('a pass near the end grants the minimum turn instead of resetting the share
   assert.equal(party.fuseAt, fuse - 1000 + 5000);
 });
 
-test('pop costs the holder a heart, then the next round starts on them with a new category', () => {
-  const { party } = table();
-  const victim = party.holder, firstCategory = party.category.id, at = party.fuseAt;
+test('pop costs the holder a heart; the next diver starts; the category persists until its timer ends', () => {
+  const { party, key } = table();
+  submitAnswer(party, key(party.holder), answerOf(party, 'plankton'), party.roundStart + 100);
+  const victim = party.holder, firstCategory = party.category.id, at = party.fuseAt, said = party.used.length;
   assert.equal(advance(party, at - 1), false);
   assert.equal(advance(party, at, seq(.9)), true);
   assert.equal(party.phase, 'intermission');
@@ -96,9 +97,31 @@ test('pop costs the holder a heart, then the next round starts on them with a ne
   advance(party, at + PARTY.intermissionMs, seq(.9));
   assert.equal(party.phase, 'playing');
   assert.equal(party.round, 2);
-  assert.equal(party.holder, victim);
-  assert.notEqual(party.category.id, firstCategory);
+  assert.notEqual(party.holder, victim);
+  assert.equal(party.holder, party.players[(party.players.findIndex(p => p.id === victim) + 1) % 3].id);
+  assert.equal(party.category.id, firstCategory);
+  assert.equal(party.used.length, said);
   assert.ok(party.fuseAt - party.roundStart <= fuseRange(2).max);
+  party.categoryStart -= party.settings.categoryMs;
+  advance(party, party.fuseAt, seq(.9));
+  advance(party, party.nextRoundAt, seq(.9));
+  assert.notEqual(party.category.id, firstCategory);
+  assert.equal(party.used.length, 0);
+});
+
+test('party matching forgives close spellings, plurals, articles and partial names but not ambiguity', () => {
+  const find = id => PARTY_BANK.find(c => c.id === id).answers;
+  assert.equal(partyMatch('strawbery', find('fruit')).answer, 'Strawberry');
+  assert.equal(partyMatch('bananas', find('fruit')).answer, 'Banana');
+  assert.equal(partyMatch('pomegranite', find('fruit')).answer, 'Pomegranate');
+  assert.equal(partyMatch('the bahamas', find('enda')), null);
+  assert.equal(partyMatch('Golden', find('dog')).answer, 'Golden Retriever');
+  assert.equal(partyMatch('chihuaha', find('dog')).answer, 'Chihuahua');
+  assert.equal(partyMatch('mozarella', find('zz')).answer, 'Mozzarella');
+  assert.equal(partyMatch('Saint Bernards', find('dog')).answer, 'Saint Bernard');
+  assert.equal(partyMatch('retriever', find('dog')), null);
+  assert.equal(partyMatch('cat', find('fruit')), null);
+  assert.equal(partyMatch('Lebanon', find('africa')), null);
 });
 
 test('rarity meter awards bonus hearts up to the cap', () => {
@@ -177,6 +200,7 @@ test('party API: create, join by code, start, poll and answer across two browser
   const popped = await host('/api/party/state?code=' + code);
   assert.equal(popped.body.phase, 'intermission');
   assert.equal(popped.body.players.find(p => p.id === popped.body.lastPop.player).hearts, 2);
-  assert.ok(popped.body.missed.length > 0);
+  assert.ok(!('missed' in popped.body));
+  assert.notEqual(popped.body.holder, popped.body.lastPop.player);
   env.DB.close();
 });

@@ -1,11 +1,11 @@
-import { TIERS, normalize, matchAnswer } from '../public/rules.mjs';
+import { TIERS, normalize, distance } from '../public/rules.mjs';
 import { PARTY_BANK } from './party-bank.mjs';
 
 export const PARTY = {
   maxPlayers: 8, minPlayers: 2, codeLetters: 'ABCDEFGHJKLMNPQRSTUVWXYZ', codeLength: 4,
   intermissionMs: 4500, nominalFuseMs: 32000, presenceMs: 15000, presenceWriteMs: 8000, staleMs: 12 * 3600000,
-  defaults: { hearts: 2, maxHearts: 5, heartPoints: 600, minTurnMs: 8000 },
-  options: { hearts: [1, 2, 3, 4, 5], heartPoints: [150, 300, 600], minTurnMs: [5000, 8000, 10000] },
+  defaults: { hearts: 2, maxHearts: 5, heartPoints: 600, minTurnMs: 8000, categoryMs: 90000 },
+  options: { hearts: [1, 2, 3, 4, 5], heartPoints: [150, 300, 600], minTurnMs: [5000, 8000, 10000], categoryMs: [60000, 90000, 150000] },
 };
 
 export class PartyError extends Error {
@@ -22,9 +22,37 @@ export function fuseRange(round) {
   return { min, max: Math.max(min + 4000, 32000 - (round - 1) * 3000) };
 }
 
+const variants = key => [...new Set([key, key.replace(/es$/, ''), key.replace(/s$/, '')].filter(k => k.length >= 2))];
+const allowance = length => length <= 3 ? 0 : length <= 6 ? 1 : length <= 10 ? 2 : 3;
+export function partyMatch(input, answers) {
+  const raw = String(input ?? '').trim().replace(/^(the|a|an)\s+/i, '');
+  const key = normalize(raw);
+  if (!key || key.length > 256) return null;
+  const entries = answers.flatMap(a => [a.answer, ...(a.aliases || [])].map(word => ({ a, word, keys: variants(normalize(String(word).replace(/^(the|a|an)\s+/i, ''))) })));
+  const mine = variants(key);
+  const exact = entries.find(e => e.keys.some(k => mine.includes(k)));
+  if (exact) return exact.a;
+  const unique = list => { const names = new Set(list.map(e => e.a.answer)); return names.size === 1 ? list[0].a : null; };
+  const limit = allowance(key.length);
+  if (limit) {
+    const scored = entries.map(e => ({ ...e, d: Math.min(...e.keys.filter(k => k[0] === key[0]).flatMap(k => mine.map(m => distance(m, k, limit)))) })).filter(e => e.d <= limit);
+    if (scored.length) { const best = Math.min(...scored.map(e => e.d)); const hit = unique(scored.filter(e => e.d === best)); if (hit) return hit; }
+  }
+  if (key.length >= 4) {
+    const words = entries.filter(e => String(e.word).toLowerCase().split(/[^a-z0-9]+/).map(w => normalize(w)).filter(w => w.length >= 4).some(w => variants(w).some(v => mine.includes(v))));
+    const hit = unique(words);
+    if (hit) return hit;
+  }
+  if (key.length >= 5) {
+    const prefix = entries.filter(e => e.keys.some(k => k.startsWith(key) && key.length >= k.length * .6));
+    return unique(prefix);
+  }
+  return null;
+}
+
 export function cleanSettings(input = {}, current = PARTY.defaults) {
   const pick = (key, value) => PARTY.options[key].includes(Number(value)) ? Number(value) : current[key];
-  return { hearts: pick('hearts', input.hearts), maxHearts: PARTY.defaults.maxHearts, heartPoints: pick('heartPoints', input.heartPoints), minTurnMs: pick('minTurnMs', input.minTurnMs) };
+  return { hearts: pick('hearts', input.hearts), maxHearts: PARTY.defaults.maxHearts, heartPoints: pick('heartPoints', input.heartPoints), minTurnMs: pick('minTurnMs', input.minTurnMs), categoryMs: pick('categoryMs', input.categoryMs) };
 }
 
 export function createParty(key, name, now, rand = Math.random) {
@@ -60,18 +88,22 @@ export function startParty(party, key, settings, now, rand = Math.random) {
   if (party.players.length < PARTY.minPlayers) throw new PartyError('Puffer Party needs at least two players.', 409);
   party.settings = cleanSettings(settings, party.settings);
   for (const p of party.players) Object.assign(p, { hearts: party.settings.hearts, points: 0, meter: 0, answers: 0, alive: true, out: null });
-  Object.assign(party, { round: 0, usedCategories: [], winner: null, lastPop: null });
+  Object.assign(party, { round: 0, usedCategories: [], category: null, categoryStart: null, used: [], log: [], answerSeq: 0, winner: null, lastPop: null });
   const first = party.players[Math.floor(rand() * party.players.length)];
   startRound(party, now, first.id, rand);
 }
 
 function startRound(party, now, holder, rand) {
-  let pool = PARTY_BANK.filter(c => !party.usedCategories.includes(c.id));
-  if (!pool.length) { party.usedCategories = []; pool = PARTY_BANK; }
-  const category = pool[Math.floor(rand() * pool.length)];
+  const keep = party.category && now - party.categoryStart < party.settings.categoryMs;
+  if (!keep) {
+    let pool = PARTY_BANK.filter(c => !party.usedCategories.includes(c.id));
+    if (!pool.length) { party.usedCategories = []; pool = PARTY_BANK; }
+    const category = pool[Math.floor(rand() * pool.length)];
+    Object.assign(party, { category: { id: category.id, text: category.text }, categoryStart: now, used: [], log: [] });
+    party.usedCategories.push(category.id);
+  }
   const { min, max } = fuseRange(party.round + 1);
-  Object.assign(party, { phase: 'playing', round: party.round + 1, category: { id: category.id, text: category.text }, used: [], log: [], holder, turnAt: now, roundStart: now, fuseAt: now + min + Math.floor(rand() * (max - min)), nextRoundAt: null });
-  party.usedCategories.push(category.id);
+  Object.assign(party, { phase: 'playing', round: party.round + 1, holder, turnAt: now, roundStart: now, fuseAt: now + min + Math.floor(rand() * (max - min)), nextRoundAt: null });
   party.events++;
 }
 
@@ -101,7 +133,7 @@ export function advance(party, now, rand = Math.random) {
       party.lastPop = { player: victim.id, at, round: party.round, eliminated: !victim.alive, category: party.category.text };
       party.events++; changed = true;
       if (alive(party).length <= 1) { finish(party, at); break; }
-      Object.assign(party, { phase: 'intermission', holder: nextAlive(party, victim.id, true).id, fuseAt: null, nextRoundAt: at + PARTY.intermissionMs });
+      Object.assign(party, { phase: 'intermission', holder: nextAlive(party, victim.id).id, fuseAt: null, nextRoundAt: at + PARTY.intermissionMs });
     } else if (party.phase === 'intermission' && now >= party.nextRoundAt) {
       startRound(party, party.nextRoundAt, party.holder, rand); changed = true;
     } else break;
@@ -117,7 +149,7 @@ export function submitAnswer(party, key, raw, now) {
   const text = String(raw ?? '').trim().slice(0, 256);
   if (!text) return { rejected: true, message: 'Type an answer to pass it on.' };
   const category = PARTY_BANK.find(c => c.id === party.category.id);
-  const match = matchAnswer(text, category.answers);
+  const match = partyMatch(text, category.answers);
   if (!match) return { rejected: true, message: `“${text}”: no echo. try again` };
   const key2 = normalize(match.answer);
   if (party.used.includes(key2)) return { rejected: true, message: `${match.answer} was already said this round.` };
@@ -130,8 +162,9 @@ export function submitAnswer(party, key, raw, now) {
   }
   party.used.push(key2);
   const next = nextAlive(party, player.id);
-  const entry = { player: player.id, raw: text, answer: match.answer, tier: match.tier, score, bonus, at: now };
-  party.log = [...party.log, entry].slice(-40);
+  party.answerSeq = (party.answerSeq || 0) + 1;
+  const entry = { n: party.answerSeq, player: player.id, raw: text, answer: match.answer, tier: match.tier, score, bonus, at: now };
+  party.log = [...party.log, entry].slice(-60);
   Object.assign(party, { holder: next.id, turnAt: now, fuseAt: Math.max(party.fuseAt, now + party.settings.minTurnMs) });
   party.events++;
   return { accepted: entry };
@@ -164,24 +197,16 @@ export function resetParty(party, key) {
   party.events++;
 }
 
-export function missedAnswers(categoryId, used, count = 3) {
-  const category = PARTY_BANK.find(c => c.id === categoryId);
-  if (!category) return [];
-  const rank = Object.keys(TIERS);
-  return category.answers.filter(a => !used.includes(normalize(a.answer))).sort((a, b) => rank.indexOf(b.tier) - rank.indexOf(a.tier) || a.answer.localeCompare(b.answer)).slice(0, count).map(a => ({ answer: a.answer, tier: a.tier }));
-}
-
 export function partyView(party, key, now) {
   const you = member(party, key);
-  const resting = party.phase === 'intermission' || party.phase === 'over';
   return {
     code: party.code, phase: party.phase, you: you?.id || null, host: party.host, settings: party.settings, options: PARTY.options,
     players: party.players.map(p => ({ id: p.id, name: p.name, hearts: p.hearts, points: p.points, meter: p.meter, answers: p.answers, alive: p.alive, left: p.left, out: p.out, online: now - p.lastSeen < PARTY.presenceMs })),
     round: party.round, category: party.category?.text || null, holder: party.holder, turnAt: party.turnAt, roundStart: party.roundStart, nextRoundAt: party.nextRoundAt,
     nominalFuseMs: PARTY.nominalFuseMs, totalAnswers: party.category ? PARTY_BANK.find(c => c.id === party.category.id).answers.length : 0,
-    log: party.log.map(({ player, answer, tier, score, bonus }) => ({ player, answer, tier, score, bonus })),
+    said: party.used.length, newCategoryAt: party.category ? party.categoryStart + party.settings.categoryMs : null,
+    log: party.log.map(({ n, player, answer, tier, score, bonus }) => ({ n, player, answer, tier, score, bonus })),
     lastPop: party.lastPop, winner: party.winner, events: party.events,
-    missed: resting && party.category ? missedAnswers(party.category.id, party.used) : [],
     serverNow: now,
   };
 }
