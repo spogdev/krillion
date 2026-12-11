@@ -77,6 +77,10 @@ Open `/party`, pick a diver name, and host a room or join one with its four-lett
 
 `npm run test:party` drives three browsers through a full local party (join by code, rejection, passing, a forced pop, elimination and the winner screen).
 
+### Cloudflare Workers Builds (Git-connected)
+
+`wrangler.jsonc` is the local development config. For a Git-connected Worker, set the deploy command to `npm run deploy:cloudflare` and add build variables: `D1_DATABASE_ID` (required), optional `D1_DATABASE_NAME` (default `krillion`), `WORKER_NAME` (default `krillion`), `R2_BUCKET`, `SITE_URL` and `REFERENCE_SYNC`. The script writes the ignored `wrangler.production.jsonc`, applies D1 migrations, and deploys with `LOCAL_DEVELOPMENT=false`. R2 is optional; without it, snapshot archiving and `/media/` are disabled.
+
 ## Validation
 
 ```sh
